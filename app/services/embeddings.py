@@ -34,7 +34,10 @@ def get_embedding_model(model_name: str):
     try:
         from sentence_transformers import SentenceTransformer
 
-        return SentenceTransformer(model_name)
+        try:
+            return SentenceTransformer(model_name, local_files_only=True)
+        except OSError:
+            return SentenceTransformer(model_name)
     except Exception as exc:
         raise HTTPException(
             status_code=500,

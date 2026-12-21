@@ -1,35 +1,101 @@
-function appendInlineMarkdown(parent, text) {
-  const pattern = /(`[^`\n]+`|\[([^\]\n]+)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)|\*\*([^*\n]+)\*\*|__([^_\n]+)__|~~([^~\n]+)~~|\*([^*\n]+)\*|_([^_\n]+)_)/g;
+function createSafeLink(href, label, title) {
+  let url;
+  try {
+    url = new URL(href, window.location.href);
+  } catch {
+    return null;
+  }
+  if (!["http:", "https:", "mailto:"].includes(url.protocol)) return null;
+
+  const link = document.createElement("a");
+  link.href = url.href;
+  link.rel = "noopener noreferrer";
+  if (url.protocol !== "mailto:") link.target = "_blank";
+  if (title) link.title = title;
+  link.textContent = label;
+  return link;
+}
+
+function splitTrailingUrlPunctuation(value) {
+  let url = value;
+  let trailing = "";
+  while (/[.,!?;:]$/.test(url)) {
+    trailing = `${url.slice(-1)}${trailing}`;
+    url = url.slice(0, -1);
+  }
+
+  const matchingOpening = { ")": "(", "]": "[", "}": "{" };
+  while (matchingOpening[url.slice(-1)]) {
+    const closing = url.slice(-1);
+    const opening = matchingOpening[closing];
+    const openingCount = [...url].filter((character) => character === opening).length;
+    const closingCount = [...url].filter((character) => character === closing).length;
+    if (closingCount <= openingCount) break;
+    trailing = `${closing}${trailing}`;
+    url = url.slice(0, -1);
+  }
+  return { url, trailing };
+}
+
+function appendInlinePreview(parent, tail) {
+  const opening = /(`|\*\*|~~|\*|(?<![\p{L}\p{N}])_{1,2}|\[)/u.exec(tail);
+  if (!opening) {
+    parent.append(document.createTextNode(tail));
+    return;
+  }
+
+  const marker = opening[0];
+  parent.append(document.createTextNode(tail.slice(0, opening.index)));
+  const content = tail.slice(opening.index + marker.length);
+  if (marker === "[") {
+    // Show the label while the URL is still arriving.
+    parent.append(document.createTextNode(content.split("]", 1)[0]));
+    return;
+  }
+  const tags = { "`": "code", "**": "strong", "__": "strong", "~~": "del", "*": "em", "_": "em" };
+  const element = document.createElement(tags[marker]);
+  element.textContent = content.endsWith(marker[0]) ? content.slice(0, -1) : content;
+  parent.append(element);
+}
+
+function appendInlineMarkdown(parent, text, streaming = false) {
+  const pattern = /(`[^`\n]+`|\[([^\]\n]+)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)|(?:https?:\/\/|www\.)[^\s<>]+|\*\*([^*\n]+)\*\*|__([^_\n]+)__|~~([^~\n]+)~~|\*([^*\n]+)\*|_([^_\n]+)_)/gi;
+  const matches = streaming
+    ? new RegExp(`${pattern.source}|\\[([^\\]\\n]+)\\]\\([^)]*$`, pattern.flags)
+    : pattern;
   let lastIndex = 0;
 
-  for (const match of text.matchAll(pattern)) {
+  for (const match of text.matchAll(matches)) {
     parent.append(document.createTextNode(text.slice(lastIndex, match.index)));
+    if (match[10] !== undefined) {
+      parent.append(document.createTextNode(match[10]));
+      lastIndex = match.index + match[0].length;
+      continue;
+    }
     const token = match[0];
     let element;
+    let trailingUrlPunctuation = "";
 
     if (token.startsWith("`")) {
       element = document.createElement("code");
       element.textContent = token.slice(1, -1);
     } else if (token.startsWith("[")) {
-      let url;
-      try {
-        url = new URL(match[3], window.location.href);
-      } catch {
+      element = createSafeLink(match[3], match[2], match[4]);
+      if (!element) {
         parent.append(document.createTextNode(token));
         lastIndex = match.index + token.length;
         continue;
       }
-      if (!["http:", "https:", "mailto:"].includes(url.protocol)) {
+    } else if (/^(?:https?:\/\/|www\.)/i.test(token)) {
+      const { url, trailing } = splitTrailingUrlPunctuation(token);
+      trailingUrlPunctuation = trailing;
+      const href = /^www\./i.test(url) ? `https://${url}` : url;
+      element = createSafeLink(href, url);
+      if (!element) {
         parent.append(document.createTextNode(token));
         lastIndex = match.index + token.length;
         continue;
       }
-      element = document.createElement("a");
-      element.href = url.href;
-      element.rel = "noopener noreferrer";
-      if (url.protocol !== "mailto:") element.target = "_blank";
-      if (match[4]) element.title = match[4];
-      element.textContent = match[2];
     } else {
       const formatting = [
         ["**", "strong", match[5]],
@@ -45,10 +111,18 @@ function appendInlineMarkdown(parent, text) {
     if (element) {
       parent.append(element);
     }
+    if (trailingUrlPunctuation) {
+      parent.append(document.createTextNode(trailingUrlPunctuation));
+    }
     lastIndex = match.index + token.length;
   }
 
-  parent.append(document.createTextNode(text.slice(lastIndex)));
+  const tail = text.slice(lastIndex);
+  if (streaming) {
+    appendInlinePreview(parent, tail);
+  } else {
+    parent.append(document.createTextNode(tail));
+  }
 }
 
 function splitMarkdownTableRow(line) {
@@ -130,12 +204,15 @@ function isMarkdownBlockStart(lines, index) {
     || /^\s*(?:(?:\*\s*){3,}|(?:-\s*){3,}|(?:_\s*){3,})$/.test(line);
 }
 
-export function renderMarkdown(container, markdown) {
+export function renderMarkdown(container, markdown, { streaming = false } = {}) {
   const lines = markdown.replace(/\r\n?/g, "\n").split("\n");
   let index = 0;
 
   while (index < lines.length) {
     const line = lines[index];
+    if (streaming && index === lines.length - 1 && /^ {0,3}(?:`{1,2}|#{1,6}|[-+*]|\d+[.)])\s*$/.test(line)) {
+      break;
+    }
     if (!line.trim()) {
       index += 1;
       continue;
@@ -146,6 +223,7 @@ export function renderMarkdown(container, markdown) {
       const codeLines = [];
       index += 1;
       while (index < lines.length && !/^ {0,3}```\s*$/.test(lines[index])) {
+        if (streaming && index === lines.length - 1 && /^ {0,3}`{1,2}$/.test(lines[index])) break;
         codeLines.push(lines[index]);
         index += 1;
       }
@@ -193,7 +271,7 @@ export function renderMarkdown(container, markdown) {
     const heading = line.match(/^ {0,3}(#{1,6})\s+(.+?)\s*#*\s*$/);
     if (heading) {
       const element = document.createElement(`h${heading[1].length}`);
-      appendInlineMarkdown(element, heading[2]);
+      appendInlineMarkdown(element, heading[2], streaming && index === lines.length - 1);
       container.append(element);
       index += 1;
       continue;
@@ -212,7 +290,7 @@ export function renderMarkdown(container, markdown) {
         index += 1;
       }
       const quote = document.createElement("blockquote");
-      renderMarkdown(quote, quoteLines.join("\n"));
+      renderMarkdown(quote, quoteLines.join("\n"), { streaming: streaming && index === lines.length });
       container.append(quote);
       continue;
     }
@@ -225,7 +303,7 @@ export function renderMarkdown(container, markdown) {
         const item = lines[index].match(/^\s*(?:[-+*]\s+|\d+[.)]\s+)(.*)$/);
         if (!item || /^\s*\d/.test(lines[index]) !== ordered) break;
         const listItem = document.createElement("li");
-        appendInlineMarkdown(listItem, item[1]);
+        appendInlineMarkdown(listItem, item[1], streaming && index === lines.length - 1);
         list.append(listItem);
         index += 1;
       }
@@ -240,7 +318,7 @@ export function renderMarkdown(container, markdown) {
       index += 1;
     }
     const element = document.createElement("p");
-    appendInlineMarkdown(element, paragraph.join(" "));
+    appendInlineMarkdown(element, paragraph.join(" "), streaming && index === lines.length);
     container.append(element);
   }
 }

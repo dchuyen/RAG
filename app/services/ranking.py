@@ -146,7 +146,10 @@ def _get_cross_encoder() -> Any:
     try:
         from sentence_transformers import CrossEncoder
 
-        return CrossEncoder(CROSS_ENCODER_MODEL, max_length=512)
+        try:
+            return CrossEncoder(CROSS_ENCODER_MODEL, max_length=512, local_files_only=True)
+        except OSError:
+            return CrossEncoder(CROSS_ENCODER_MODEL, max_length=512)
     except Exception as exc:
         raise HTTPException(
             status_code=500,
@@ -165,11 +168,14 @@ def preload_cross_encoder() -> Any:
 
 
 def _cross_encoder_scores(query: str, documents: list[dict[str, Any]]) -> list[float]:
+    from torch.nn import Identity
+
     try:
         predictions = _get_cross_encoder().predict(
             [(query, document["text"]) for document in documents],
             batch_size=16,
             show_progress_bar=False,
+            activation_fn=Identity(),
         )
     except HTTPException:
         raise

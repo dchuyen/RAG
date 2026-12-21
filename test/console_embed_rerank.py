@@ -5,6 +5,8 @@ from typing import Any
 
 import requests
 
+from api_auth import api_auth_headers
+
 DEFAULT_INPUT = Path(__file__).resolve().parent / "output" / "scraped_data_processed.json"
 DEFAULT_OUTPUT = Path(__file__).resolve().parent / "output" / "scraped_data_ranked.json"
 DEFAULT_API_URL = "http://127.0.0.1:8000"
@@ -67,6 +69,7 @@ def request_api(
             url,
             params=params,
             json=payload,
+            headers=api_auth_headers(),
             timeout=API_TIMEOUT,
         )
         response.raise_for_status()

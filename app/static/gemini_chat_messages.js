@@ -1,9 +1,11 @@
-import { renderMarkdown } from "./gemini_chat_markdown.js";
+import { renderMarkdown } from "./gemini_chat_markdown.js?v=28";
 
 export function createMessageView({
   conversation,
   emptyState,
   history,
+  canEditMessage,
+  onEditMessage,
   updateConversationNavigation,
   scrollConversationToBottom,
 }) {
@@ -37,10 +39,15 @@ export function createMessageView({
     searchCacheCosineScore,
     searchCachedQuery,
     chatTimings,
+    searchTotalChunks,
+    scrapedPageCount,
+    status,
   ) {
     const hasSearchQuery = typeof searchQuery === "string" && searchQuery.trim();
     const hasSearchAction = typeof searchAction === "string" && searchAction.trim();
     const hasSystemData = typeof systemData === "string" && systemData.trim();
+    const hasSearchTotalChunks = Number.isInteger(searchTotalChunks) && searchTotalChunks >= 0;
+    const hasScrapedPageCount = Number.isInteger(scrapedPageCount) && scrapedPageCount >= 0;
     const validSearchTimings = searchTimings && typeof searchTimings === "object" && !Array.isArray(searchTimings)
       ? searchTimings
       : null;
@@ -59,6 +66,8 @@ export function createMessageView({
       !hasSearchQuery
       && !hasSearchAction
       && !hasSystemData
+      && !hasSearchTotalChunks
+      && !hasScrapedPageCount
       && !validSearchResults.length
       && !validSearchTimings
       && !chatTimings
@@ -67,10 +76,17 @@ export function createMessageView({
     const details = document.createElement("details");
     details.className = "system-data";
     const summary = document.createElement("summary");
-    summary.textContent = hasSearchQuery || hasSystemData || validSearchResults.length
+    const hasSearchData = hasSearchQuery || hasSystemData || validSearchResults.length > 0;
+    summary.textContent = hasSearchData
       ? "Truy vấn và dữ liệu tìm kiếm"
       : "Thời gian xử lý";
     details.append(summary);
+    if (hasSearchData && (status === "success" || status === "fail")) {
+      const label = document.createElement("p");
+      label.className = "system-data-label";
+      label.textContent = `Trạng thái ${status}`;
+      details.append(label);
+    }
     if (hasSearchAction) {
       const actionLabel = document.createElement("p");
       actionLabel.className = "system-search-query-label";
@@ -90,6 +106,18 @@ export function createMessageView({
       query.className = "system-search-query";
       query.textContent = searchQuery;
       details.append(queryLabel, query);
+    }
+    if (hasScrapedPageCount) {
+      const scrapedCount = document.createElement("p");
+      scrapedCount.className = "system-search-query";
+      scrapedCount.textContent = `Số trang đã cào thành công: ${scrapedPageCount.toLocaleString("vi-VN")}`;
+      details.append(scrapedCount);
+    }
+    if (hasSearchTotalChunks) {
+      const chunkCount = document.createElement("p");
+      chunkCount.className = "system-search-query";
+      chunkCount.textContent = `Số đoạn sau khi chia nhỏ: ${searchTotalChunks.toLocaleString("vi-VN")}`;
+      details.append(chunkCount);
     }
     if (chatTimings && typeof chatTimings === "object" && !Array.isArray(chatTimings)) {
       const chatTimingLabels = [
@@ -130,7 +158,8 @@ export function createMessageView({
     }
     if (validSearchTimings) {
       const timingLabels = [
-        ["cache_lookup_seconds", "Kiểm tra bộ nhớ đệm"],
+        ["cache_cosine_seconds", "Kiểm tra cache bằng cosine"],
+        ["cache_cross_encoder_seconds", "Kiểm tra cache bằng Cross-Encoder"],
         ["search_seconds", "Tìm kiếm web"],
         ["scrape_seconds", "Thu thập nội dung trang"],
         ["chunk_seconds", "Chia văn bản thành đoạn"],
@@ -206,6 +235,52 @@ export function createMessageView({
     bubble.append(details);
   }
 
+  function addEditButton(label, bubble, content, index) {
+    const edit = document.createElement("button");
+    edit.type = "button";
+    edit.className = "message-edit";
+    edit.textContent = "Chỉnh sửa";
+    edit.addEventListener("click", () => {
+      if (!canEditMessage()) return;
+      const form = document.createElement("form");
+      form.className = "message-edit-form";
+      const input = document.createElement("textarea");
+      input.setAttribute("aria-label", "Nội dung tin nhắn");
+      input.rows = 3;
+      input.value = content;
+      const actions = document.createElement("div");
+      const cancel = document.createElement("button");
+      cancel.type = "button";
+      cancel.textContent = "Hủy";
+      const save = document.createElement("button");
+      save.type = "submit";
+      save.className = "button-primary";
+      save.textContent = "Lưu và gửi lại";
+      save.disabled = true;
+      input.addEventListener("input", () => {
+        const value = input.value.trim();
+        save.disabled = !value || value === content;
+      });
+      cancel.addEventListener("click", () => {
+        bubble.replaceChildren();
+        renderMarkdown(bubble, content);
+        edit.hidden = false;
+        edit.focus();
+      });
+      form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        const value = input.value.trim();
+        if (canEditMessage() && value && value !== content) onEditMessage(index, value);
+      });
+      actions.append(cancel, save);
+      form.append(input, actions);
+      edit.hidden = true;
+      bubble.replaceChildren(form);
+      input.focus();
+    });
+    label.append(edit);
+  }
+
   function addMessage(
     role,
     content,
@@ -219,6 +294,11 @@ export function createMessageView({
     searchCacheCosineScore = null,
     searchCachedQuery = null,
     chatTimings = null,
+    searchTotalChunks = null,
+    scrapedPageCount = null,
+    responseDurationSeconds = null,
+    status = null,
+    messageIndex = history.length - 1,
   ) {
     emptyState.hidden = true;
     if (role === "assistant" && !isError) content = normalizeAssistantMessage(content);
@@ -228,6 +308,23 @@ export function createMessageView({
     const label = document.createElement("div");
     label.className = "message-label";
     label.textContent = role === "user" ? "Bạn" : isError ? "Có lỗi xảy ra" : "Trợ lý";
+    if (
+      role === "assistant"
+      && !isError
+      && typeof responseDurationSeconds === "number"
+      && Number.isFinite(responseDurationSeconds)
+      && responseDurationSeconds >= 0
+    ) {
+      const responseTimer = document.createElement("span");
+      responseTimer.className = "response-timer";
+      responseTimer.setAttribute("role", "timer");
+      responseTimer.setAttribute("aria-label", "Thời gian phản hồi");
+      responseTimer.textContent = `· ${responseDurationSeconds.toLocaleString("vi-VN", {
+        minimumFractionDigits: 1,
+        maximumFractionDigits: 1,
+      })} giây`;
+      label.append(responseTimer);
+    }
 
     const bubble = document.createElement("div");
     bubble.className = "bubble";
@@ -246,10 +343,14 @@ export function createMessageView({
           searchCacheCosineScore,
           searchCachedQuery,
           chatTimings,
+          searchTotalChunks,
+          scrapedPageCount,
+          status,
         );
       }
     }
     row.append(label, bubble);
+    if (role === "user") addEditButton(label, bubble, content, messageIndex);
     conversation.append(row);
     updateConversationNavigation();
     scrollConversationToBottom();
@@ -277,7 +378,11 @@ export function createMessageView({
       searchCacheCosineScore,
       searchCachedQuery,
       chatTimings,
-    }) => (
+      searchTotalChunks,
+    scrapedPageCount,
+      responseDurationSeconds,
+      status,
+    }, index) => (
       addMessage(
         role,
         content,
@@ -291,6 +396,11 @@ export function createMessageView({
         searchCacheCosineScore,
         searchCachedQuery,
         chatTimings,
+        searchTotalChunks,
+    scrapedPageCount,
+        responseDurationSeconds,
+        status,
+        index,
       )
     ));
     conversation.scrollTo({ top: conversation.scrollHeight, behavior: "auto" });
@@ -311,6 +421,9 @@ export function createMessageView({
       responseDetails.searchCacheCosineScore,
       responseDetails.searchCachedQuery,
       responseDetails.chatTimings,
+      responseDetails.searchTotalChunks,
+      responseDetails.scrapedPageCount,
+      responseDetails.status,
     );
   }
 

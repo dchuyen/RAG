@@ -6,7 +6,7 @@ from fastapi import HTTPException
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.services.gemini import DEFAULT_MODEL, chat_with_gemini
+from app.services.groq import DEFAULT_MODEL, chat_with_groq
 
 
 def send_message(
@@ -16,13 +16,13 @@ def send_message(
     max_tokens: int | None,
 ) -> str:
     try:
-        result = chat_with_gemini(messages, model, temperature, max_tokens)
+        result = chat_with_groq(messages, model, temperature, max_tokens)
     except HTTPException as exc:
         raise RuntimeError(
-            f"Gemini service trả về HTTP {exc.status_code}: {exc.detail}"
+            f"Groq service trả về HTTP {exc.status_code}: {exc.detail}"
         ) from exc
     if not isinstance(result, dict) or not isinstance(result.get("message"), str):
-        raise RuntimeError("Phản hồi Gemini service không đúng định dạng.")
+        raise RuntimeError("Phản hồi Groq service không đúng định dạng.")
     return result["message"]
 
 
@@ -32,7 +32,7 @@ def run_chat(
     max_tokens: int | None,
 ) -> int:
     messages: list[dict[str, str]] = []
-    print("Bắt đầu chat với Gemini. Nhập /exit để thoát.")
+    print("Bắt đầu chat với Groq. Nhập /exit để thoát.")
 
     while True:
         try:
@@ -65,13 +65,13 @@ def run_chat(
         messages.append({"role": "assistant", "content": assistant_message})
         print("\nToàn bộ nội dung chat:")
         for message in messages:
-            speaker = "Bạn" if message["role"] == "user" else "Gemini"
+            speaker = "Bạn" if message["role"] == "user" else "Groq"
             print(f"{speaker}: {message['content']}")
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Chat tương tác trực tiếp với Gemini.")
-    parser.add_argument("--model", default=DEFAULT_MODEL, help="Tên model Gemini")
+    parser = argparse.ArgumentParser(description="Chat tương tác trực tiếp với Groq.")
+    parser.add_argument("--model", default=DEFAULT_MODEL, help="Tên model Groq")
     parser.add_argument("--temperature", type=float, default=0.7)
     parser.add_argument("--max-tokens", type=int, help="Giới hạn token phản hồi")
     args = parser.parse_args()

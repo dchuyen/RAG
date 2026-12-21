@@ -5,6 +5,7 @@ import math
 import os
 import time
 from functools import lru_cache
+from time import perf_counter
 from typing import Any
 
 import chromadb
@@ -88,18 +89,37 @@ def query_query_cache(
     if not enabled or not QUERY_CACHE_LOOKUP_ENABLED:
         return None
 
-    records = _get_query_cache_collection().get(
-        where={
-            "$and": [
-                {"model": model},
-                {"expires_at": {"$gt": time.time()}},
-            ]
-        },
-        include=["documents", "metadatas"],
+    cosine_started = perf_counter()
+    collection = _get_query_cache_collection()
+    where = {
+        "$and": [
+            {"model": model},
+            {"expires_at": {"$gt": time.time()}},
+        ]
+    }
+    vector_count = collection.count()
+    if not vector_count:
+        return None
+
+    query_embedding = encode_texts(
+        [cleaned_query],
+        model,
+        normalize=True,
+        text_type="query",
+    )[0]
+    records = collection.query(
+        query_embeddings=[query_embedding],
+        n_results=min(n_results, vector_count),
+        where=where,
+        include=["documents", "metadatas", "distances"],
     )
 
-    candidates: list[tuple[str, dict[str, Any]]] = []
-    for payload, metadata in zip(records["documents"], records["metadatas"]):
+    candidates: list[tuple[str, dict[str, Any], float]] = []
+    for payload, metadata, distance in zip(
+        records["documents"][0],
+        records["metadatas"][0],
+        records["distances"][0],
+    ):
         if not isinstance(payload, str):
             continue
         try:
@@ -113,16 +133,35 @@ def query_query_cache(
         if not isinstance(cached_query, str) or not cached_query.strip():
             cached_query = cached_response.get("query")
         if isinstance(cached_query, str) and cached_query.strip():
-            candidates.append((cached_query, cached_response))
+            candidates.append((cached_query, cached_response, 1 - distance))
 
+    cosine_seconds = perf_counter() - cosine_started
     if not candidates:
         return None
 
+    cross_encoder_started = perf_counter()
     scores = _cross_encoder_scores(
         cleaned_query,
-        [{"text": cached_query} for cached_query, _ in candidates],
+        [{"text": cached_query} for cached_query, _, _ in candidates],
     )
+    cross_encoder_seconds = perf_counter() - cross_encoder_started
     best_index = max(range(len(scores)), key=scores.__getitem__)
+    compared_candidates = []
+    for index, ((cached_query, _, cosine_score), cross_encoder_score) in enumerate(
+        zip(candidates, scores)
+    ):
+        compared_candidates.append(
+            {
+                "query": cached_query,
+                "cosine_score": cosine_score,
+                "cross_encoder_score": cross_encoder_score,
+                "selected": index == best_index,
+            }
+        )
+    compared_candidates.sort(
+        key=lambda candidate: candidate["cross_encoder_score"],
+        reverse=True,
+    )
     cross_encoder_score = scores[best_index]
     if cross_encoder_score >= 0:
         relevance_score = 1 / (1 + math.exp(-cross_encoder_score))
@@ -133,6 +172,12 @@ def query_query_cache(
     return {
         "cached_response": candidates[best_index][1],
         "relevance_score": relevance_score,
+        "cosine_score": candidates[best_index][2],
+        "candidates": compared_candidates,
+        "step_timings": {
+            "cache_cosine_seconds": cosine_seconds,
+            "cache_cross_encoder_seconds": cross_encoder_seconds,
+        },
     }
 
 

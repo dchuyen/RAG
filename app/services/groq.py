@@ -33,20 +33,22 @@ def _call_groq(
     if max_tokens is not None:
         request_body["max_tokens"] = max_tokens
 
-    try:
-        response = requests.post(
-            GROQ_CHAT_COMPLETIONS_URL,
-            headers={"Authorization": f"Bearer {api_key}"},
-            json=request_body,
-            timeout=(10, 120),
-        )
-    except requests.RequestException as exc:
-        raise HTTPException(
-            status_code=502,
-            detail="Could not connect to the Groq API.",
-        ) from exc
+    for attempt in range(2):
+        try:
+            response = requests.post(
+                GROQ_CHAT_COMPLETIONS_URL,
+                headers={"Authorization": f"Bearer {api_key}"},
+                json=request_body,
+                timeout=(10, 120),
+            )
+        except requests.RequestException as exc:
+            raise HTTPException(
+                status_code=502,
+                detail="Could not connect to the Groq API.",
+            ) from exc
+        if response.ok:
+            break
 
-    if not response.ok:
         try:
             error_payload = response.json()
         except ValueError:
@@ -57,6 +59,19 @@ def _call_groq(
             if isinstance(provider_error, dict) and isinstance(provider_error.get("message"), str)
             else None
         )
+        if (
+            attempt == 0
+            and json_mode
+            and response.status_code == 400
+            and isinstance(provider_error, dict)
+            and (
+                provider_error.get("code") == "json_validate_failed"
+                or bool(provider_message and "failed to generate json" in provider_message.lower())
+            )
+        ):
+            request_body = {**request_body, "temperature": 0}
+            continue
+
         if response.status_code == 429:
             detail = "Groq đang giới hạn yêu cầu hoặc tài khoản đã chạm hạn mức (HTTP 429)."
         else:
@@ -96,6 +111,40 @@ def _call_groq(
 
 
 def _call_groq_stream(
+    api_key: str,
+    model: str,
+    temperature: float,
+    max_tokens: int | None,
+    messages: list[dict[str, str]],
+) -> Iterator[str]:
+    has_content = False
+    try:
+        for content in _stream_groq_response(api_key, model, temperature, max_tokens, messages):
+            has_content = True
+            yield content
+    except HTTPException as exc:
+        if (
+            has_content
+            or not isinstance(exc.detail, str)
+            or "tool choice is none, but model called a tool" not in exc.detail.lower()
+        ):
+            raise
+        system_message, *conversation = messages
+        retry_messages = [
+            {
+                **system_message,
+                "content": (
+                    f'{system_message["content"]}\n'
+                    "Hãy phát nội dung ở kênh văn bản của trợ lý. "
+                    "Không tạo lời gọi hàm hoặc công cụ."
+                ),
+            },
+            *conversation,
+        ]
+        yield from _stream_groq_response(api_key, model, 0.0, max_tokens, retry_messages)
+
+
+def _stream_groq_response(
     api_key: str,
     model: str,
     temperature: float,
@@ -210,6 +259,7 @@ def chat_with_groq(
     use_cross_encoder: bool = True,
     cache_lookup_enabled: bool = False,
     cache_write_enabled: bool = False,
+    cache_candidate_count: int = 5,
     pre_rerank_count: int = PRE_RERANK_COUNT,
     result_count: int = RESULT_COUNT,
 ) -> dict[str, Any]:
@@ -232,6 +282,7 @@ def chat_with_groq(
         use_cross_encoder=use_cross_encoder,
         cache_lookup_enabled=cache_lookup_enabled,
         cache_write_enabled=cache_write_enabled,
+        cache_candidate_count=cache_candidate_count,
         pre_rerank_count=pre_rerank_count,
         result_count=result_count,
     )
@@ -247,6 +298,7 @@ def stream_chat_with_groq(
     use_cross_encoder: bool = True,
     cache_lookup_enabled: bool = False,
     cache_write_enabled: bool = False,
+    cache_candidate_count: int = 5,
     pre_rerank_count: int = PRE_RERANK_COUNT,
     result_count: int = RESULT_COUNT,
 ) -> Iterator[dict[str, Any]]:
@@ -263,13 +315,13 @@ def stream_chat_with_groq(
         model=model,
         temperature=temperature,
         max_tokens=max_tokens,
-        generate_response=_call_groq,
         generate_response_stream=_call_groq_stream,
         web_search_enabled=web_search_enabled,
         max_web_pages=max_web_pages,
         use_cross_encoder=use_cross_encoder,
         cache_lookup_enabled=cache_lookup_enabled,
         cache_write_enabled=cache_write_enabled,
+        cache_candidate_count=cache_candidate_count,
         pre_rerank_count=pre_rerank_count,
         result_count=result_count,
     )

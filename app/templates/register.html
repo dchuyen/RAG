@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
+    <title>Đăng ký · Maison de Recherche</title>
+    <link rel="stylesheet" href="/static/borderless.css?v=1">
+    <link rel="stylesheet" href="/static/rag_login.css?v=2">
+    <script src="/static/rag_login.js?v=2" defer></script>
+  </head>
+  <body>
+    <main class="login-card">
+      <p class="brand">Maison de Recherche</p>
+      <h1>Đăng ký</h1>
+      <form id="login-form" method="post" action="/register">
+        <label for="username">Tên đăng nhập</label>
+        <input id="username" autocomplete="username" maxlength="128" required autofocus>
+        <label for="password">Mật khẩu</label>
+        <input id="password" type="password" autocomplete="new-password" minlength="6" maxlength="1024" required>
+        <small>Dùng mật khẩu có ít nhất 6 ký tự.</small>
+        <label for="confirm-password">Nhập lại mật khẩu</label>
+        <input id="confirm-password" type="password" autocomplete="new-password" minlength="6" maxlength="1024" required>
+        <p id="login-error" role="alert" hidden></p>
+        <button class="button-primary" type="submit">Đăng ký</button>
+      </form>
+      <p>Đã có tài khoản? <a href="/login">Đăng nhập</a></p>
+    </main>
+  </body>
+</html>

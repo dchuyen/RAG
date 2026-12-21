@@ -1,47 +1,52 @@
+<!doctype html>
 <html lang="vi">
   <head>
     <meta charset="utf-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta name="theme-color" content="#f2f2f0">
+    <meta name="theme-color" content="#fafafa">
     <title>Maison de Recherche</title>
-    <link rel="stylesheet" href="/static/gemini_chat.css?v=25">
+    <link rel="stylesheet" href="/static/borderless.css?v=1">
+    <link rel="stylesheet" href="/static/gemini_chat.css?v=31">
   </head>
-  <body>
+  <body data-signed-in="false">
     <main class="shell">
       <aside class="conversation-library" id="conversation-library" aria-label="Lịch sử chat">
         <div class="library-heading">
           <h2>Lịch sử chat</h2>
-          <button class="clear" id="clear" type="button">+ Chat mới</button>
+          <button class="button-primary" id="clear" type="button">+ Chat mới</button>
         </div>
         <div class="saved-conversations" id="saved-conversations" role="list" aria-label="Các cuộc trò chuyện đã lưu"></div>
         <div class="library-footer">
           <button id="delete-conversation" type="button" disabled>Xóa cuộc trò chuyện</button>
+          <button id="delete-all-conversations" type="button" disabled>Xóa toàn bộ lịch sử</button>
+          <button id="import-conversations" type="button" hidden>Nhập lịch sử trình duyệt</button>
           <span id="storage-status" role="status" aria-live="polite"></span>
         </div>
       </aside>
       <button class="sidebar-backdrop" id="sidebar-backdrop" type="button" aria-label="Đóng lịch sử chat" hidden></button>
 
       <section class="chat-main">
-        <header>
+        <header class="chat-header">
           <div class="brand">
-            <button class="sidebar-toggle" id="sidebar-toggle" type="button" aria-label="Mở lịch sử chat" aria-expanded="false" aria-controls="conversation-library">☰</button>
+            <button class="sidebar-toggle icon-button" id="sidebar-toggle" type="button" aria-label="Mở lịch sử chat" aria-expanded="false" aria-controls="conversation-library">☰</button>
             <div class="brand-copy">
               <h1>Maison de Recherche</h1>
             </div>
           </div>
           <div class="header-actions">
-            <button class="settings-toggle" id="settings-toggle" type="button" aria-label="Cài đặt tìm kiếm web" title="Cài đặt tìm kiếm web">⚙</button>
-            <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Chuyển sang giao diện tối" aria-pressed="false" title="Chuyển giao diện tối/sáng">☾</button>
+            <a id="login-link" href="/login" hidden>Đăng nhập</a>
+            <button id="logout" type="button" hidden>Đăng xuất</button>
+            <button class="icon-button" id="settings-toggle" type="button" aria-label="Cài đặt tìm kiếm web" title="Cài đặt tìm kiếm web">⚙</button>
           </div>
         </header>
         <dialog class="settings-dialog" id="settings-dialog" aria-labelledby="settings-title">
           <form class="settings-form" id="settings-form">
             <div class="settings-heading">
               <div>
-                <p class="eyebrow">Tìm kiếm</p>
                 <h2 id="settings-title">Cài đặt web</h2>
               </div>
-              <button class="settings-close" id="settings-close" type="button" aria-label="Đóng cài đặt">×</button>
+              <button class="icon-button" id="settings-close" type="button" aria-label="Đóng cài đặt">×</button>
             </div>
             <label class="settings-row" for="web-search-enabled">
               <span>
@@ -55,7 +60,7 @@
                 <strong>Số trang web</strong>
                 <small>Giới hạn số trang được tìm và lấy dữ liệu cho mỗi truy vấn.</small>
               </span>
-              <input id="web-search-max-pages" type="number" min="1" max="50" step="1" value="10">
+              <input id="web-search-max-pages" type="number" min="1" max="50" step="1" value="5">
             </label>
             <label class="settings-row settings-number" for="pre-rerank-count">
               <span>
@@ -85,6 +90,13 @@
               </span>
               <input id="cache-lookup-enabled" type="checkbox" role="switch">
             </label>
+            <label class="settings-row settings-number" for="cache-candidate-count">
+              <span>
+                <strong>Số ứng viên cache xếp hạng</strong>
+                <small>Số truy vấn cache có điểm cosine cao nhất được đưa vào Cross-Encoder.</small>
+              </span>
+              <input id="cache-candidate-count" type="number" min="1" max="50" step="1" value="5">
+            </label>
             <label class="settings-row" for="cache-write-enabled">
               <span>
                 <strong>Lưu kết quả vào cache</strong>
@@ -92,7 +104,12 @@
               </span>
               <input id="cache-write-enabled" type="checkbox" role="switch">
             </label>
-            <button class="settings-save" id="settings-save" type="button">Lưu cài đặt</button>
+            <p class="settings-status" id="settings-status" role="status"></p>
+            <div class="settings-actions">
+              <button id="settings-edit-defaults" type="button" hidden>Sửa mặc định chung</button>
+              <button id="settings-reset" type="button" hidden>Dùng mặc định chung</button>
+              <button class="settings-save button-primary" id="settings-save" type="button">Lưu cài đặt</button>
+            </div>
           </form>
         </dialog>
 
@@ -100,8 +117,7 @@
           <section class="conversation" id="conversation" aria-live="polite">
             <div class="empty" id="empty">
               <div>
-                <p class="eyebrow">Bắt đầu cuộc trò chuyện</p>
-                <p>Đặt câu hỏi về bất kỳ chủ đề nào bạn đang quan tâm. Mỗi ý tưởng được trình bày rõ ràng, thanh lịch và dễ theo dõi.</p>
+                <h2>Bạn muốn tìm hiểu điều gì?</h2>
                 <div class="suggestions" aria-label="Câu hỏi gợi ý">
                   <button class="suggestion" type="button">Tóm tắt nội dung chính</button>
                   <button class="suggestion" type="button">Giải thích một khái niệm</button>
@@ -111,22 +127,30 @@
             </div>
           </section>
           <nav class="conversation-navigation" id="conversation-navigation" aria-label="Điều hướng cuộc trò chuyện" hidden>
-            <button id="scroll-to-bottom" type="button" aria-label="Xuống cuối cuộc trò chuyện" title="Xuống cuối cuộc trò chuyện">↓</button>
+            <button class="icon-button" id="scroll-to-bottom" type="button" aria-label="Xuống cuối cuộc trò chuyện" title="Xuống cuối cuộc trò chuyện">↓</button>
           </nav>
         </div>
 
         <form class="composer" id="chat-form">
           <textarea id="prompt" rows="2" placeholder="Bạn đang muốn tìm hiểu điều gì?" aria-label="Tin nhắn" required></textarea>
           <div class="controls">
-            <span class="provider-name">Groq</span>
+            <label class="model-picker">
+              <span>Mô hình</span>
+              <select id="chat-model">
+                <option value="openai/gpt-oss-120b">GPT-OSS 120B</option>
+                <option value="openai/gpt-oss-20b">GPT-OSS 20B</option>
+                <option value="qwen/qwen3.8-27b" selected>Qwen3.8 27B</option>
+                <option value="openai/gpt-oss-safeguard-20b">GPT-OSS Safeguard 20B</option>
+              </select>
+            </label>
             <span class="hint">Enter để gửi · Shift+Enter xuống dòng</span>
-            <button class="send" id="send" type="submit">Gửi</button>
+            <button class="send button-primary" id="send" type="submit">Gửi</button>
           </div>
         </form>
         <footer>Phản hồi được tạo từ máy chủ ứng dụng. Hãy kiểm tra lại thông tin quan trọng.</footer>
       </section>
     </main>
 
-    <script type="module" src="/static/gemini_chat.js?v=25"></script>
+    <script type="module" src="/static/gemini_chat.js?v=49"></script>
   </body>
 </html>

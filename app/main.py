@@ -3,10 +3,12 @@ import logging
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, Request
 from fastapi.staticfiles import StaticFiles
 
-from app.routers import chat_ui, embeddings, gemini, semantic_search
+from app.database import initialize_database
+from app.routers import chat, chat_ui, conversations, embeddings, semantic_search, web_search_settings
+from app.security import BrowserSessions, SESSION_COOKIE, allow_guest_chat, load_access_token, require_access_token
 from app.services.query_cache import run_query_cache_cleanup
 
 logger = logging.getLogger(__name__)
@@ -25,6 +27,10 @@ def _log_cache_cleanup_failure(task: asyncio.Task[None]) -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    app.state.access_token = load_access_token()
+    app.state.browser_sessions = BrowserSessions()
+    app.state.database_path = initialize_database(sync_admin_password=True)
+
     from app.services.ranking import preload_cross_encoder
     from app.services.embeddings import preload_embedding_model
 
@@ -56,7 +62,20 @@ app.mount(
     name="static",
 )
 
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    if "authorization" in request.headers or SESSION_COOKIE in request.cookies:
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 app.include_router(chat_ui.router)
-app.include_router(gemini.router)
-app.include_router(embeddings.router)
-app.include_router(semantic_search.router)
+app.include_router(conversations.router)
+app.include_router(web_search_settings.router)
+app.include_router(chat.router, dependencies=[Depends(allow_guest_chat)])
+for router in (embeddings.router, semantic_search.router):
+    app.include_router(router, dependencies=[Depends(require_access_token)])

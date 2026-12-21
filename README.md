@@ -6,27 +6,101 @@ router modules are not yet fully populated to match every feature described belo
 so the project should be treated as a work-in-progress rather than a fully finished
 API.
 
-Note: this snapshot is intentionally a service-first scaffold. The app starts with
-the `/chat` and `/semantic-search` routes; the other service endpoints are not yet
-wired in `app/main.py`.
-
 ## Run locally
 
-```bash
-python3.12 -m venv .venv312
-source .venv312/bin/activate
-python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu "torch==2.15.0+cpu"
-python -m pip install --no-cache-dir -r requirements.txt
-python -m uvicorn app.main:app --reload
-```
-python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+From the project root, create a virtual environment and install dependencies
+(verified with Python 3.14). Skip this block if `.venv` already has the dependencies.
 
-Open <http://127.0.0.1:8000/docs> for the interactive API documentation.
-Semantic search hiện không tạo embedding hoặc lưu chunk vào ChromaDB. Kết quả
-được xếp hạng sơ bộ bằng BM25 và độ gần của ngày, sau đó được cross-encoder
-xếp hạng lại với ưu tiên cho ngày gần hơn. Model cross-encoder chỉ được nạp khi
-có yêu cầu xếp hạng. Các endpoint embedding riêng vẫn hoạt động và chỉ nạp model
-khi được gọi.
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+```
+
+Set `RAG_ACCESS_TOKEN` in `.env` before starting the server. On a new
+installation, run this command once from the project root to generate and
+append a random key.
+
+```sh
+(umask 077; .venv/bin/python -c 'import secrets; print("\nRAG_ACCESS_TOKEN=" + secrets.token_urlsafe(32))' >> .env)
+```
+
+Set `RAG_LOGIN_USERNAME` and `RAG_LOGIN_PASSWORD` (6–1024 characters) in `.env`
+to configure the initial admin account. For an existing admin with that
+username, the server syncs the password from this configuration at startup.
+To change it, edit the existing `RAG_LOGIN_PASSWORD` entry and restart the server.
+Accounts without a configured password can use `python -m app.accounts passwd USERNAME`.
+
+```sh
+(umask 077; .venv/bin/python -c 'import secrets; print("\nRAG_LOGIN_USERNAME=admin\nRAG_LOGIN_PASSWORD=" + secrets.token_urlsafe(24))' >> .env)
+chmod 600 .env
+```
+
+Start the server from the project root.
+
+```sh
+.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
+```
+
+Open <http://127.0.0.1:8000/docs> for the API documentation or
+<http://127.0.0.1:8000/> for the chat interface. If port `8000` is in use,
+change `--port` and use the same port in browser URLs and console `--api-url` options.
+
+To use the `python` commands in the console examples below, first activate the
+environment with `. .venv/bin/activate`.
+
+During startup, the server loads the embedding and cross-encoder models from the
+local cache first. An empty cache requires access to Hugging Face to download the
+models. Wait for Uvicorn to report `Application startup complete`.
+Semantic search không tạo embedding cho nội dung web/chunk hoặc lưu chunk vào
+kho tài liệu ChromaDB. Khi bật query-cache lookup, service tạo embedding cho
+query, lấy các cache entry gần nhất từ collection riêng rồi dùng cross-encoder
+để xếp hạng lại nhóm kết quả đó. Khi bật cache write, query embedding được lưu
+vào collection này. Kết quả web được xếp hạng sơ bộ bằng BM25 và độ gần của
+ngày, sau đó được cross-encoder xếp hạng lại.
+
+## Xác thực API
+
+1. Mở `/` và đăng nhập bằng tài khoản trong SQLite. Đường dẫn cũ
+   `/chat` vẫn mở cùng giao diện. Phiên đăng nhập có hiệu lực tối đa 8 giờ,
+   được lưu trên tiến trình máy chủ và bị thu hồi khi đăng xuất. Khi khởi
+   động lại máy chủ, trình duyệt cần đăng nhập lại. Chạy Uvicorn với một
+   worker cho cấu hình phiên này. Đăng nhập từ máy khác yêu cầu HTTPS.
+2. API vẫn hỗ trợ `Authorization: Bearer <RAG_ACCESS_TOKEN>`. Với `/docs`,
+   bấm **Authorize** và dán khóa. Các script console đọc khóa từ môi trường
+   hoặc `.env`.
+3. Để đổi khóa API, cập nhật `.env` rồi khởi động lại. Query cache dùng chung
+   giữa các tài khoản. Lịch sử chat lưu riêng theo tài khoản.
+
+## Tài khoản và lịch sử chat trong SQLite
+
+SQLite mặc định lưu vào `data/rag.sqlite3`. Dùng `RAG_SQLITE_PATH` để đổi
+đường dẫn. Khi khởi động, máy chủ thêm tài khoản từ `.env` nếu tên đó chưa
+có trong SQLite. Với tài khoản đã có, mật khẩu trong SQLite được giữ nguyên.
+Có thể bỏ `RAG_LOGIN_USERNAME` và `RAG_LOGIN_PASSWORD` khỏi `.env` sau khi đã
+xác nhận đăng nhập được bằng tài khoản trong SQLite.
+
+1. Xem danh sách tài khoản bằng `.venv/bin/python -m app.accounts list`.
+2. Người dùng có thể mở `/register` hoặc bấm **Đăng ký** trên trang đăng nhập.
+   Mật khẩu cần ít nhất 6 ký tự. Tài khoản mới được lưu trong SQLite và đăng nhập ngay khi đăng ký thành công.
+   Quản trị viên cũng có thể tạo tài khoản bằng
+   `.venv/bin/python -m app.accounts add ten-dang-nhap`.
+   SQLite chỉ lưu giá trị băm của mật khẩu.
+3. Để chuyển lịch sử từ bản cũ, mở ứng dụng bằng cùng địa chỉ trên trình
+   duyệt đã lưu dữ liệu, đăng nhập đúng tài khoản rồi bấm **Nhập lịch sử
+   trình duyệt**. Hội thoại có cùng ID trong SQLite được giữ nguyên. Bản
+   lưu cục bộ được xóa sau khi nhập và tải lại danh sách thành công.
+
+## Mặc định tìm kiếm web
+
+1. Tài khoản quản trị mở **Cài đặt web** → **Sửa mặc định chung**, chỉnh các
+   tham số rồi bấm **Lưu mặc định chung**. Các giá trị được lưu trong SQLite
+   và tải khi mở trang chat hoặc mở lại menu cài đặt.
+2. Người đã lưu cấu hình riêng trên trình duyệt có thể bấm **Dùng mặc định
+   chung** để sử dụng cấu hình quản trị.
+3. Với tên đăng nhập đã tồn tại nhưng chưa có quyền quản trị, thông tin trong
+   `.env` phải khớp với SQLite để được cấp quyền khi khởi động. Có thể cấp
+   quyền thủ công cho tài khoản có sẵn bằng
+   `.venv/bin/python -m app.accounts grant-admin ten-dang-nhap`.
 
 ## ChromaDB vector storage
 
@@ -38,9 +112,9 @@ by default. Set `CHROMA_DB_PATH` to change the storage directory and
 Set `CHROMA_QUERY_CACHE_COLLECTION_NAME` to change the dedicated semantic
 query-cache collection name.
 
-ChromaDB storage and query helpers remain available in `app.services.chroma`,
-but the current semantic-search flow does not generate embeddings, read from
-ChromaDB, or store chunks there.
+Document storage and query helpers remain available in `app.services.chroma`.
+The optional semantic query cache uses a separate ChromaDB collection and does
+not read or store document chunks there.
 
 Inspect stored records from the project root:
 
@@ -51,11 +125,25 @@ python test/console_chroma.py --limit 10
 Use `--offset` to page through larger collections, for example
 `python test/console_chroma.py --limit 10 --offset 10`.
 
+Search the semantic query cache interactively:
+
+```bash
+python test/console_query_cache.py
+```
+
+The API server must be running. This console calls `POST /query-cache`, which
+searches the cache without starting a web search. Use `--api-url` if the server
+is not at `http://127.0.0.1:8000`.
+Use `--model` to select the embedding model and `--n-results` to set the number
+of nearest cache entries passed to the cross-encoder. The console displays each
+compared query's cosine and cross-encoder scores and marks the selected entry.
+Cache entries must still be within their TTL.
+
 ## Open the chat interface
 
-Configure `GEMINI_API_KEY`, `GROQ_API_KEY`, and `SERPAPI_API_KEY` in `.env`,
+Configure `GROQ_API_KEY` and `SERPAPI_API_KEY` in `.env`,
 start the API with `python -m uvicorn app.main:app --reload`, then open
-<http://127.0.0.1:8000/chat> in your browser.
+<http://127.0.0.1:8000/> in your browser.
 
 If the chat reports `HTTP 429`, the selected provider is rate-limiting requests
 or the account has reached a usage limit. Wait before retrying and check that
@@ -136,22 +224,16 @@ python test/console_embed_rerank.py --single "Một câu tiếng Việt" \
   --api-url http://127.0.0.1:8000
 ```
 
-## Chat with Gemini from the console
+## Chat with Groq from the console
 
-Configure `GEMINI_API_KEY` in `.env`, then run:
-
-```bash
-python test/console_gemini.py
-```
-
-The script calls the Gemini service directly. Enter messages at the prompt;
-the conversation context is kept for follow-up messages. Enter `/exit` to end
-the chat. You can override the model, temperature, or token limit:
+Configure `GROQ_API_KEY` in `.env`, then run:
 
 ```bash
-python test/console_gemini.py --model gemini-2.5-flash \
-  --temperature 0.7 --max-tokens 500
+.venv/bin/python test/console_groq.py
 ```
+
+Enter `/exit` to end the chat. The script also accepts `--model`,
+`--temperature`, and `--max-tokens`.
 
 Or test with a custom Vietnamese sentence:
 
@@ -229,47 +311,46 @@ copied from the request. If omitted, `metadata` is an empty object.
 ## Endpoints
 
 - `GET /` — welcome message
-- `GET /chat` — web chat UI for choosing Gemini or Groq
-- `POST /chat/gemini` — send a chat request to Gemini (requires `GEMINI_API_KEY`)
+- `GET /` — chat interface, with `/chat` as an alias
 - `POST /chat/groq` — send a chat request to Groq (requires `GROQ_API_KEY`)
+- `POST /chat/groq/stream` — stream a Groq chat response as NDJSON
 - `GET /search?q=FastAPI&max_results=10` — search DuckDuckGo through SerpApi (requires `SERPAPI_API_KEY`)
 - `GET /scrape?url=https%3A%2F%2Fwww.python.org%2Fabout%2F` — extract webpage text and metadata with Trafilatura
 - `POST /embeddings` — compute dense vector embeddings for a list of texts (default: `intfloat/multilingual-e5-small`, 384 dimensions); supports `text_type: "query" | "passage"` (default: `"passage"`)
 - `GET /embeddings/single?text=...` — compute dense vector embedding for a single text; supports `text_type: "query" | "passage"` (default: `"query"`)
 - `POST /ranking` — rank documents with BM25, date proximity, and cross-encoder reranking
 - `POST /semantic-search` — search the web, scrape pages, split text into chunks, and rank by relevance
+- `POST /query-cache` — search and rerank cached queries without running a web search
 - `POST /chunks/split` — split text into paragraph-aware chunks using LangChain
 
-Set the API key for the provider you want to use in a local `.env` file before
-starting the API. Add `GEMINI_API_KEY` and/or `GROQ_API_KEY` to `.env`; `.env` is
-excluded from Git. Gemini defaults to `gemini-3.5-flash-lite`, and Groq defaults
-to `llama-3.3-70b-versatile`. The model, temperature, and maximum output tokens
-can be supplied in the request:
+Set `GROQ_API_KEY` in the local `.env` before starting the API. Groq defaults
+to `qwen/qwen3.8-27b`. The model, temperature, and maximum output tokens can be
+supplied in the request:
 
 ```bash
-# Add GEMINI_API_KEY, GROQ_API_KEY, and SERPAPI_API_KEY to .env as needed.
-python -m uvicorn app.main:app --reload
+.venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-Then send a Gemini chat request (use `/chat/groq` and `GROQ_API_KEY` for Groq):
+With `RAG_ACCESS_TOKEN` set in your shell, send a Groq chat request:
 
 ```bash
-curl -X POST http://127.0.0.1:8000/chat/gemini \
+curl -X POST http://127.0.0.1:8000/chat/groq \
+  -H "Authorization: Bearer $RAG_ACCESS_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"messages":[{"role":"user","content":"Xin chào!"}],"temperature":0.7}'
 ```
 
-You can also open <http://127.0.0.1:8000/chat> in a browser to try the chat
-interface. It keeps conversation context and lets you choose Gemini or Groq;
-the interface sends requests to the matching endpoint.
+Open <http://127.0.0.1:8000/> to use the chat interface and select a Groq model.
 
 The response contains the assistant `message`, the model used, and token `usage`
 when provided by the selected provider.
 
-The chat API asks the selected provider to return a JSON action to answer,
-clarify, or search. Each request also includes the current date and time in the
-API server's timezone. When the provider returns a `search` action, the chat API
-calls `/semantic-search` internally and searches up to ten web pages by default.
+The selected provider answers or asks for clarification in Markdown. When web
+search is enabled and the provider needs external information, it emits a JSON
+`search` action. The chat API runs semantic search for those queries and gives
+the results to the provider for a Markdown answer with source links. Each
+request includes the current date and time in the API server's timezone.
+The Groq stream sends the Markdown answer in incremental chunks.
 
 The semantic-search endpoint runs the complete web retrieval flow. It accepts a
 query and optional search, chunking, and embedding settings:
@@ -354,7 +435,8 @@ currently live under `app/services`; the active routes are registered in
 `app/main.py`:
 
 - `app/main.py` — app bootstrap and lifecycle setup
-- `app/routers/chat_ui.py` — `/chat` page route
+- `app/routers/chat_ui.py` — chat and login routes
+- `app/routers/chat.py` — Groq chat and streaming endpoints
 - `app/routers/embeddings.py` — `/embeddings`, `/embeddings/single`, and `/ranking` API routes
 - `app/routers/semantic_search.py` — `/semantic-search` API route
 - `app/routers/health.py` — `/health` route
@@ -365,7 +447,6 @@ currently live under `app/services`; the active routes are registered in
 - `app/services/semantic_search.py` — end-to-end search/scrape/chunk/rank flow
 - `app/services/chunks.py` — paragraph-aware chunking logic
 - `app/services/chat.py` — shared provider-independent chat and RAG orchestration
-- `app/services/gemini.py` — Gemini chat integration
 - `app/services/groq.py` — Groq chat integration
 - `app/services/markdown_export.py` — load ranked chunks and render them as Markdown
 - `app/static/` — frontend assets for the chat UI

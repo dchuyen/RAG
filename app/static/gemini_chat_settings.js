@@ -1,197 +1,199 @@
-const WEB_SEARCH_SETTINGS_KEY = "gemini-chat-web-search-settings";
-const clampInteger = (input, fallback) => Math.min(
-  50,
-  Math.max(1, Number.parseInt(input.value, 10) || fallback),
-);
+const STORAGE_KEY = "gemini-chat-web-search-settings";
+const DEFAULTS_URL = "/api/web-search-defaults";
 
-export function initializeSettings() {
-  const settingsToggle = document.querySelector("#settings-toggle");
-  const settingsDialog = document.querySelector("#settings-dialog");
-  const settingsForm = document.querySelector("#settings-form");
-  const settingsClose = document.querySelector("#settings-close");
-  const settingsSave = document.querySelector("#settings-save");
-  const webSearchEnabledInput = document.querySelector("#web-search-enabled");
-  const webSearchMaxPagesInput = document.querySelector("#web-search-max-pages");
-  const preRerankCountInput = document.querySelector("#pre-rerank-count");
-  const resultCountInput = document.querySelector("#result-count");
-  const crossEncoderEnabledInput = document.querySelector("#cross-encoder-enabled");
-  const cacheLookupEnabledInput = document.querySelector("#cache-lookup-enabled");
-  const cacheWriteEnabledInput = document.querySelector("#cache-write-enabled");
+async function defaultsRequest(method = "GET", defaults) {
+  const response = await fetch(DEFAULTS_URL, {
+    method,
+    headers: { "Content-Type": "application/json", "X-RAG-Browser": "1" },
+    body: defaults ? JSON.stringify(defaults) : undefined,
+  });
+  if (response.status === 401) window.location.replace("/login");
+  if (!response.ok) {
+    const { detail } = await response.json();
+    throw new Error(typeof detail === "string" ? detail : "Không thể tải hoặc lưu mặc định chung.");
+  }
+  return response.json();
+}
 
-  function loadWebSearchSettings() {
-    let settings = {
-      enabled: true,
-      maxPages: 10,
-      preRerankCount: 5,
-      resultCount: 3,
-      useCrossEncoder: true,
-      cacheLookupEnabled: false,
-      cacheWriteEnabled: false,
-    };
+export function initializeSettings({ signedIn }) {
+  const toggle = document.querySelector("#settings-toggle");
+  const dialog = document.querySelector("#settings-dialog");
+  const form = document.querySelector("#settings-form");
+  const title = document.querySelector("#settings-title");
+  const save = document.querySelector("#settings-save");
+  const reset = document.querySelector("#settings-reset");
+  const editDefaults = document.querySelector("#settings-edit-defaults");
+  const status = document.querySelector("#settings-status");
+  const fields = [
+    ["web_search_enabled", "web-search-enabled", "enabled"],
+    ["max_web_pages", "web-search-max-pages", "maxPages"],
+    ["pre_rerank_count", "pre-rerank-count", "preRerankCount"],
+    ["result_count", "result-count", "resultCount"],
+    ["use_cross_encoder", "cross-encoder-enabled", "useCrossEncoder"],
+    ["cache_lookup_enabled", "cache-lookup-enabled", "cacheLookupEnabled"],
+    ["cache_candidate_count", "cache-candidate-count", "cacheCandidateCount"],
+    ["cache_write_enabled", "cache-write-enabled", "cacheWriteEnabled"],
+  ].map(([name, id, storedName]) => ({ name, input: document.getElementById(id), storedName }));
+  const inputs = Object.fromEntries(fields.map(({ name, input }) => [name, input]));
+  const personalFields = fields.filter(({ name }) =>
+    name === "web_search_enabled" || name === "use_cross_encoder");
+  const adminFields = fields.filter((field) => !personalFields.includes(field));
+  const editableFields = () => preferences?.can_edit ? fields : personalFields;
+  let overrides = {};
+  let preferences;
+  let loading;
+  let editingDefaults = false;
+
+  try {
+    const stored = JSON.parse(localStorage.getItem(STORAGE_KEY));
+    for (const { name, input, storedName } of fields) {
+      const value = stored?.[storedName];
+      if (input.type === "checkbox" ? typeof value === "boolean"
+        : Number.isInteger(value) && value >= 1 && value <= 50) {
+        overrides[name] = value;
+      }
+    }
+  } catch {
+    // Default settings apply when browser storage is unavailable.
+  }
+
+  function effectiveSettings() {
+    const values = { ...preferences.defaults };
+    for (const { name } of editableFields()) {
+      if (name in overrides) values[name] = overrides[name];
+    }
+    if (!signedIn) {
+      values.cache_lookup_enabled = false;
+      values.cache_write_enabled = false;
+    }
+    return values;
+  }
+
+  function syncDisabledState() {
+    const webEnabled = inputs.web_search_enabled.checked;
+    for (const { name, input } of fields) {
+      input.disabled = !editingDefaults && name !== "web_search_enabled" && (
+        (!webEnabled && (preferences?.can_edit || name !== "use_cross_encoder"))
+        || (name === "pre_rerank_count" && !inputs.use_cross_encoder.checked)
+        || (name === "cache_candidate_count" && !inputs.cache_lookup_enabled.checked)
+      );
+    }
+  }
+
+  function render() {
+    const values = editingDefaults ? preferences.defaults : effectiveSettings();
+    for (const { name, input } of fields) {
+      if (input.type === "checkbox") input.checked = values[name];
+      else input.value = values[name];
+    }
+    for (const { input } of adminFields) {
+      input.closest("label").style.display = preferences.can_edit ? "" : "none";
+    }
+    title.textContent = editingDefaults ? "Mặc định tìm kiếm web" : "Cài đặt web";
+    editDefaults.hidden = !preferences.can_edit;
+    editDefaults.textContent = editingDefaults ? "Về cài đặt cá nhân" : "Sửa mặc định chung";
+    reset.hidden = !preferences.can_edit || editingDefaults || !Object.keys(overrides).length;
+    save.textContent = editingDefaults ? "Lưu mặc định chung" : "Lưu cài đặt";
+    syncDisabledState();
+  }
+
+  function loadDefaults() {
+    loading ??= defaultsRequest().then((result) => { preferences = result; })
+      .finally(() => { loading = undefined; });
+    return loading;
+  }
+
+  function saveOverrides() {
     try {
-      const stored = JSON.parse(localStorage.getItem(WEB_SEARCH_SETTINGS_KEY));
-      if (stored && typeof stored.enabled === "boolean") settings.enabled = stored.enabled;
-      if (
-        stored
-        && Number.isInteger(stored.maxPages)
-        && stored.maxPages >= 1
-        && stored.maxPages <= 50
-      ) {
-        settings.maxPages = stored.maxPages;
-      }
-      if (
-        stored
-        && Number.isInteger(stored.preRerankCount)
-        && stored.preRerankCount >= 1
-        && stored.preRerankCount <= 50
-      ) {
-        settings.preRerankCount = stored.preRerankCount;
-      }
-      if (
-        stored
-        && Number.isInteger(stored.resultCount)
-        && stored.resultCount >= 1
-        && stored.resultCount <= 50
-      ) {
-        settings.resultCount = stored.resultCount;
-      }
-      if (stored && typeof stored.useCrossEncoder === "boolean") {
-        settings.useCrossEncoder = stored.useCrossEncoder;
-      }
-      if (stored && typeof stored.cacheLookupEnabled === "boolean") {
-        settings.cacheLookupEnabled = stored.cacheLookupEnabled;
-      }
-      if (stored && typeof stored.cacheWriteEnabled === "boolean") {
-        settings.cacheWriteEnabled = stored.cacheWriteEnabled;
+      if (!Object.keys(overrides).length) localStorage.removeItem(STORAGE_KEY);
+      else {
+        const stored = Object.fromEntries(fields.map(({ name, storedName }) => [storedName, overrides[name]]));
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(stored));
       }
     } catch {
-      // Use defaults when settings are missing or invalid.
+      // Keep the choice for this page even if browser storage is unavailable.
     }
-
-    webSearchEnabledInput.checked = settings.enabled;
-    webSearchMaxPagesInput.value = String(settings.maxPages);
-    preRerankCountInput.value = String(settings.preRerankCount);
-    resultCountInput.value = String(settings.resultCount);
-    crossEncoderEnabledInput.checked = settings.useCrossEncoder;
-    cacheLookupEnabledInput.checked = settings.cacheLookupEnabled;
-    cacheWriteEnabledInput.checked = settings.cacheWriteEnabled;
-    [
-      webSearchMaxPagesInput,
-      preRerankCountInput,
-      resultCountInput,
-      crossEncoderEnabledInput,
-      cacheLookupEnabledInput,
-      cacheWriteEnabledInput,
-    ].forEach((input) => {
-      input.disabled = !settings.enabled;
-    });
   }
 
   function closeSettings() {
-    if (typeof settingsDialog.close === "function") {
-      settingsDialog.close();
-    } else {
-      settingsDialog.removeAttribute("open");
+    dialog.close();
+  }
+
+  loadDefaults().catch(() => {});
+
+  toggle.addEventListener("click", async () => {
+    editingDefaults = false;
+    for (const { input } of adminFields) input.closest("label").style.display = "none";
+    dialog.showModal();
+    save.disabled = true;
+    reset.hidden = true;
+    editDefaults.hidden = true;
+    status.textContent = "Đang tải cài đặt…";
+    try {
+      await loadDefaults();
+      render();
+      status.textContent = "";
+      save.disabled = false;
+    } catch (error) {
+      status.textContent = error.message;
     }
-  }
-
-  function getRequestSettings() {
-    return {
-      web_search_enabled: webSearchEnabledInput.checked,
-      max_web_pages: clampInteger(webSearchMaxPagesInput, 10),
-      pre_rerank_count: clampInteger(preRerankCountInput, 5),
-      result_count: clampInteger(resultCountInput, 3),
-      use_cross_encoder: crossEncoderEnabledInput.checked,
-      cache_lookup_enabled: cacheLookupEnabledInput.checked,
-      cache_write_enabled: cacheWriteEnabledInput.checked,
-    };
-  }
-
-  loadWebSearchSettings();
-
-  if (settingsToggle) {
-    settingsToggle.addEventListener("click", () => {
-      if (typeof settingsDialog.showModal === "function") {
-        settingsDialog.showModal();
-      } else {
-        settingsDialog.setAttribute("open", "");
-      }
-    });
-  }
-
-  webSearchEnabledInput.addEventListener("change", () => {
-    [
-      webSearchMaxPagesInput,
-      preRerankCountInput,
-      resultCountInput,
-      crossEncoderEnabledInput,
-      cacheLookupEnabledInput,
-      cacheWriteEnabledInput,
-    ].forEach((input) => {
-      input.disabled = !webSearchEnabledInput.checked;
-    });
   });
 
-  settingsClose.addEventListener("click", closeSettings);
-  settingsSave.addEventListener("click", () => {
-    const requestSettings = getRequestSettings();
-    const settings = {
-      enabled: requestSettings.web_search_enabled,
-      maxPages: requestSettings.max_web_pages,
-      preRerankCount: requestSettings.pre_rerank_count,
-      resultCount: requestSettings.result_count,
-      useCrossEncoder: requestSettings.use_cross_encoder,
-      cacheLookupEnabled: requestSettings.cache_lookup_enabled,
-      cacheWriteEnabled: requestSettings.cache_write_enabled,
-    };
-    webSearchMaxPagesInput.value = String(settings.maxPages);
-    preRerankCountInput.value = String(settings.preRerankCount);
-    resultCountInput.value = String(settings.resultCount);
-    try {
-      localStorage.setItem(WEB_SEARCH_SETTINGS_KEY, JSON.stringify(settings));
-    } catch {
-      // Settings can remain active for the current page session.
-    }
-    closeSettings();
-  });
-  settingsForm.addEventListener("submit", (event) => event.preventDefault());
-  settingsDialog.addEventListener("click", (event) => {
-    if (event.target === settingsDialog) closeSettings();
+  form.addEventListener("change", syncDisabledState);
+  form.addEventListener("submit", (event) => event.preventDefault());
+  document.querySelector("#settings-close").addEventListener("click", closeSettings);
+  dialog.addEventListener("click", (event) => {
+    if (event.target === dialog) closeSettings();
   });
 
-  return { getRequestSettings };
-}
+  editDefaults.addEventListener("click", () => {
+    if (!preferences?.can_edit) return;
+    editingDefaults = !editingDefaults;
+    status.textContent = "";
+    render();
+  });
 
-export function initializeTheme(themeToggle) {
-  function applyTheme(theme) {
-    const isDark = theme === "dark";
-    document.body.classList.toggle("theme-dark", isDark);
-    document.documentElement.style.colorScheme = isDark ? "dark" : "light";
-    if (themeToggle) {
-      themeToggle.textContent = isDark ? "☀" : "☾";
-      themeToggle.setAttribute("aria-label", isDark ? "Chuyển sang giao diện sáng" : "Chuyển sang giao diện tối");
-      themeToggle.setAttribute("aria-pressed", String(isDark));
-    }
-    try {
-      localStorage.setItem("gemini-chat-theme", theme);
-    } catch {
-      // Ignore storage errors in restricted/private browsing contexts.
-    }
-  }
+  reset.addEventListener("click", () => {
+    if (!preferences?.can_edit) return;
+    overrides = {};
+    saveOverrides();
+    render();
+    status.textContent = "Đang dùng mặc định chung.";
+  });
 
-  const initialize = () => {
-    try {
-      const savedTheme = localStorage.getItem("gemini-chat-theme");
-      applyTheme(savedTheme === "dark" ? "dark" : "light");
-    } catch {
-      applyTheme("light");
+  save.addEventListener("click", async () => {
+    if (!preferences) return;
+    const fallback = editingDefaults ? preferences.defaults : effectiveSettings();
+    const values = Object.fromEntries(editableFields().map(({ name, input }) => [
+      name, input.type === "checkbox" ? input.checked
+        : Math.min(50, Math.max(1, Number.parseInt(input.value, 10) || fallback[name])),
+    ]));
+    if (!editingDefaults) {
+      overrides = { ...overrides, ...values };
+      saveOverrides();
+      closeSettings();
+      return;
     }
+    save.disabled = true;
+    editDefaults.disabled = true;
+    toggle.disabled = true;
+    try {
+      preferences = await defaultsRequest("PUT", values);
+      render();
+      status.textContent = "Đã lưu mặc định chung.";
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      save.disabled = false;
+      editDefaults.disabled = false;
+      toggle.disabled = false;
+    }
+  });
+
+  return {
+    async getRequestSettings() {
+      if (!preferences) await loadDefaults();
+      return effectiveSettings();
+    },
   };
-  const toggleTheme = () => {
-    const nextTheme = document.body.classList.contains("theme-dark") ? "light" : "dark";
-    applyTheme(nextTheme);
-  };
-
-  initialize();
-  if (themeToggle) themeToggle.addEventListener("click", toggleTheme);
 }

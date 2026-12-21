@@ -37,6 +37,7 @@ def semantic_search(
     use_cross_encoder: bool = True,
     cache_lookup_enabled: bool = False,
     cache_write_enabled: bool = False,
+    cache_candidate_count: int = 5,
     pre_rerank_count: int = PRE_RERANK_COUNT,
     result_count: int = RESULT_COUNT,
 ) -> dict[str, Any]:
@@ -52,13 +53,13 @@ def semantic_search(
     cache_lookup_started = perf_counter()
     cached_match = query_query_cache(
         query=cleaned_query,
-        n_results=5,
+        n_results=cache_candidate_count,
         model=model,
         enabled=cache_lookup_enabled,
     )
     cache_lookup_seconds = perf_counter() - cache_lookup_started
     cache_cosine_score = (
-        cached_match["relevance_score"]
+        cached_match["cosine_score"]
         if cache_lookup_enabled and cached_match is not None
         else None
     )
@@ -67,13 +68,18 @@ def semantic_search(
         if cache_lookup_enabled and cached_match is not None
         else None
     )
+    cache_step_timings = (
+        cached_match["step_timings"]
+        if cached_match is not None
+        else {
+            "cache_cosine_seconds": cache_lookup_seconds if cache_lookup_enabled else 0.0,
+            "cache_cross_encoder_seconds": 0.0,
+        }
+    )
     if (
         cache_lookup_enabled
         and cached_match is not None
         and cached_match["relevance_score"] >= CHROMA_MATCH_THRESHOLD
-        and cached_match["cached_response"].get("use_cross_encoder") == use_cross_encoder
-        and cached_match["cached_response"].get("pre_rerank_count") == pre_rerank_count
-        and cached_match["cached_response"].get("result_count") == result_count
     ):
         cached_response = cached_match["cached_response"].copy()
         cached_response["query"] = cleaned_query
@@ -81,12 +87,12 @@ def semantic_search(
         cached_response["cache_hit"] = True
         cached_response["searched_url_count"] = 0
         cached_response["scraped_page_count"] = 0
-        cached_response["total_chunks"] = len(cached_response.get("results", []))
         cached_response["failed_pages"] = []
         cached_response["cache_cosine_score"] = cache_cosine_score
         cached_response["cached_query"] = cached_query
         cached_response["step_timings"] = {
             "cache_lookup_seconds": cache_lookup_seconds,
+            **cache_step_timings,
             "search_seconds": 0.0,
             "scrape_seconds": 0.0,
             "chunk_seconds": 0.0,
@@ -156,7 +162,8 @@ def semantic_search(
             )
             chunk_seconds += perf_counter() - chunk_started
             documents.extend(chunks)
-        if documents:
+            break
+        if scraped_page_count:
             break
 
     if not documents:
@@ -173,6 +180,7 @@ def semantic_search(
             "results": [],
             "step_timings": {
                 "cache_lookup_seconds": cache_lookup_seconds,
+                **cache_step_timings,
                 "search_seconds": search_seconds,
                 "scrape_seconds": scrape_seconds,
                 "chunk_seconds": chunk_seconds,
@@ -208,6 +216,7 @@ def semantic_search(
         "results": ranked,
         "step_timings": {
             "cache_lookup_seconds": cache_lookup_seconds,
+            **cache_step_timings,
             "search_seconds": search_seconds,
             "scrape_seconds": scrape_seconds,
             "chunk_seconds": chunk_seconds,

@@ -1,18 +1,39 @@
-import { initializeConversationLibrary } from "./gemini_chat_conversations.js";
-import { createMessageView } from "./gemini_chat_messages.js";
-import { initializeSettings, initializeTheme } from "./gemini_chat_settings.js";
+import { renderMarkdown } from "./gemini_chat_markdown.js?v=29";
+import { initializeConversationLibrary } from "./gemini_chat_conversations.js?v=33";
+import { createMessageView } from "./gemini_chat_messages.js?v=32";
+import { initializeSettings } from "./gemini_chat_settings.js?v=34";
 
 const form = document.querySelector("#chat-form");
 const promptInput = document.querySelector("#prompt");
 const conversation = document.querySelector("#conversation");
 const emptyState = document.querySelector("#empty");
 const sendButton = document.querySelector("#send");
+const modelSelect = document.querySelector("#chat-model");
 const conversationNavigation = document.querySelector("#conversation-navigation");
 const scrollToBottomButton = document.querySelector("#scroll-to-bottom");
-const themeToggle = document.querySelector("#theme-toggle");
 const sidebarToggle = document.querySelector("#sidebar-toggle");
 const sidebarBackdrop = document.querySelector("#sidebar-backdrop");
 const shell = document.querySelector(".shell");
+const logoutButton = document.querySelector("#logout");
+const signedIn = document.body.dataset.signedIn === "true";
+logoutButton.hidden = !signedIn;
+document.querySelector("#login-link").hidden = signedIn;
+
+logoutButton.addEventListener("click", async () => {
+  logoutButton.disabled = true;
+  try {
+    const response = await fetch("/logout", {
+      method: "POST",
+      headers: { "X-RAG-Browser": "1" },
+    });
+    if (!response.ok) throw new Error();
+    window.location.replace("/");
+  } catch {
+    window.alert("Không thể đăng xuất. Vui lòng thử lại.");
+    logoutButton.disabled = false;
+  }
+});
+
 const history = [];
 const conversationState = {
   history,
@@ -20,7 +41,14 @@ const conversationState = {
   currentConversationId: null,
 };
 
-async function readChatStream(response, onChunk) {
+const progressLabels = new Map([
+  ["analyzing", "Đang phân tích yêu cầu…"],
+  ["retrieving", "Đang tìm và chọn nguồn thông tin phù hợp…"],
+  ["answering_with_sources", "Đang tổng hợp kết quả để soạn câu trả lời…"],
+  ["answering", "Đang soạn câu trả lời…"],
+]);
+
+async function readChatStream(response, onChunk, onProgress) {
   if (!response.body) throw new Error("Trình duyệt không hỗ trợ đọc phản hồi streaming.");
 
   const reader = response.body.getReader();
@@ -28,6 +56,7 @@ async function readChatStream(response, onChunk) {
   let buffer = "";
   let metadata = null;
   let chatTimings = null;
+  let status = null;
   let completed = false;
 
   function processLine(line) {
@@ -41,11 +70,14 @@ async function readChatStream(response, onChunk) {
 
     if (event.type === "metadata") {
       metadata = event;
+    } else if (event.type === "progress") {
+      onProgress(event.stage);
     } else if (event.type === "chunk" && typeof event.content === "string") {
       onChunk(event.content);
     } else if (event.type === "done") {
       completed = true;
       chatTimings = event.chat_timings;
+      status = event.status;
     } else if (event.type === "error") {
       throw new Error(typeof event.detail === "string" ? event.detail : "Không thể tạo phản hồi.");
     } else {
@@ -76,7 +108,7 @@ async function readChatStream(response, onChunk) {
   if (!metadata || !completed) {
     throw new Error("Phản hồi streaming bị kết thúc trước khi hoàn tất.");
   }
-  return { metadata, chatTimings };
+  return { metadata, chatTimings, status };
 }
 
 function closeSidebar() {
@@ -112,6 +144,8 @@ const messageView = createMessageView({
   conversation,
   emptyState,
   history,
+  canEditMessage: () => !sendButton.disabled,
+  onEditMessage: editMessage,
   updateConversationNavigation,
   scrollConversationToBottom,
 });
@@ -121,9 +155,9 @@ const conversationLibrary = initializeConversationLibrary({
   promptInput,
   renderConversation: messageView.renderConversation,
   closeSidebar,
+  signedIn,
 });
-const settings = initializeSettings();
-initializeTheme(themeToggle);
+const settings = initializeSettings({ signedIn });
 
 conversation.addEventListener("scroll", updateConversationNavigation, { passive: true });
 scrollToBottomButton.addEventListener("click", () => {
@@ -138,9 +172,15 @@ document.querySelectorAll(".suggestion").forEach((button) => {
   });
 });
 
-async function sendMessage(content, isRetry = false) {
-  if (!content || sendButton.disabled) return;
+function editMessage(index, content) {
+  if (sendButton.disabled) return;
+  const previousHistory = [...history];
+  messageView.renderConversation(previousHistory.slice(0, index));
+  void sendMessage(content, false, previousHistory);
+}
 
+async function sendMessage(content, isRetry = false, previousHistory = null) {
+  if (!content || sendButton.disabled) return;
   if (!conversationState.currentConversationId) {
     conversationState.currentConversationId = conversationLibrary.createConversationId();
   }
@@ -150,18 +190,26 @@ async function sendMessage(content, isRetry = false) {
     promptInput.value = "";
   }
   sendButton.disabled = true;
+  modelSelect.disabled = true;
   sendButton.textContent = "...";
   conversationLibrary.refreshSavedConversations();
   document.querySelector("#clear").disabled = true;
   const provider = "groq";
-  const pending = messageView.addMessage("assistant", "Đang chờ Groq trả lời...");
+  const pending = messageView.addMessage("assistant", "");
+  const bubble = pending.querySelector(".bubble");
+  const progress = document.createElement("span");
+  progress.setAttribute("role", "status");
+  bubble.replaceChildren(progress);
+  progress.textContent = "Đang gửi yêu cầu…";
   const timer = document.createElement("span");
   timer.className = "response-timer";
   timer.setAttribute("role", "timer");
   timer.setAttribute("aria-label", "Thời gian phản hồi");
   const startedAt = performance.now();
+  let responseDurationSeconds = null;
   const updateTimer = () => {
-    timer.textContent = `· ${((performance.now() - startedAt) / 1000).toLocaleString("vi-VN", {
+    const elapsedSeconds = responseDurationSeconds ?? (performance.now() - startedAt) / 1000;
+    timer.textContent = `· ${elapsedSeconds.toLocaleString("vi-VN", {
       minimumFractionDigits: 1,
       maximumFractionDigits: 1,
     })} giây`;
@@ -170,18 +218,23 @@ async function sendMessage(content, isRetry = false) {
   updateTimer();
   const timerInterval = window.setInterval(updateTimer, 100);
   let streamedMessage = "";
+  let renderFrame;
 
   try {
     const response = await fetch(`/chat/${provider}/stream`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-RAG-Browser": "1",
+      },
       body: JSON.stringify({
+        model: modelSelect.value,
         messages: history.map(({ role, content: messageContent }) => ({
           role,
           content: messageContent,
         })),
         temperature: 0.7,
-        ...settings.getRequestSettings(),
+        ...await settings.getRequestSettings(),
       }),
     });
     if (!response.ok) {
@@ -196,16 +249,28 @@ async function sendMessage(content, isRetry = false) {
         : JSON.stringify(errorPayload.detail);
       throw new Error(detail || `HTTP ${response.status}`);
     }
-    const bubble = pending.querySelector(".bubble");
-    const { metadata, chatTimings: streamedChatTimings } = await readChatStream(
+    const { metadata, chatTimings: streamedChatTimings, status } = await readChatStream(
       response,
       (chunk) => {
         streamedMessage += chunk;
-        bubble.textContent = streamedMessage;
-        updateConversationNavigation();
-        scrollConversationToBottom("auto");
+        if (renderFrame !== undefined || !streamedMessage.trim()) return;
+        renderFrame = window.requestAnimationFrame(() => {
+          renderFrame = undefined;
+          bubble.replaceChildren();
+          renderMarkdown(bubble, streamedMessage, { streaming: true });
+          updateConversationNavigation();
+          scrollConversationToBottom("auto");
+        });
+      },
+      (stage) => {
+        const label = progressLabels.get(stage);
+        if (label) progress.textContent = label;
       },
     );
+    window.cancelAnimationFrame(renderFrame);
+    responseDurationSeconds = (performance.now() - startedAt) / 1000;
+    window.clearInterval(timerInterval);
+    updateTimer();
     const result = {
       ...metadata,
       chat_timings: streamedChatTimings,
@@ -235,9 +300,18 @@ async function sendMessage(content, isRetry = false) {
     const searchCachedQuery = typeof result.search_cached_query === "string"
       ? result.search_cached_query
       : null;
+    const searchTotalChunks = Number.isInteger(result.search_total_chunks)
+      && result.search_total_chunks >= 0
+      ? result.search_total_chunks
+      : null;
+    const scrapedPageCount = Number.isInteger(result.scraped_page_count)
+      && result.scraped_page_count >= 0
+      ? result.scraped_page_count
+      : null;
     history.push({
       role: "assistant",
       content: assistantMessage,
+      status,
       systemData,
       searchQuery,
       searchAction,
@@ -247,9 +321,12 @@ async function sendMessage(content, isRetry = false) {
       searchCacheHit,
       searchCacheCosineScore,
       searchCachedQuery,
+      searchTotalChunks,
+      scrapedPageCount,
+      responseDurationSeconds,
     });
-    conversationLibrary.persistCurrentConversation();
     messageView.renderAssistantResponse(bubble, assistantMessage, {
+      status,
       systemData,
       searchQuery,
       searchAction,
@@ -258,15 +335,28 @@ async function sendMessage(content, isRetry = false) {
       searchCacheHit,
       searchCacheCosineScore,
       searchCachedQuery,
+      searchTotalChunks,
+      scrapedPageCount,
       chatTimings,
     });
     updateConversationNavigation();
     scrollConversationToBottom();
+    const saved = await conversationLibrary.persistCurrentConversation();
+    if (previousHistory && !saved) {
+      throw new Error("Không thể lưu cuộc trò chuyện. Hãy tải lại trang rồi thử lại.");
+    }
   } catch (error) {
+    window.cancelAnimationFrame(renderFrame);
+    if (previousHistory) {
+      messageView.renderConversation(previousHistory);
+      window.alert(`Không thể gửi tin nhắn đã chỉnh sửa: ${error.message}`);
+      return;
+    }
     if (history.at(-1)?.role === "assistant") history.pop();
     if (history.at(-1)?.role === "user") history.pop();
-    if (streamedMessage) {
-      pending.querySelector(".bubble").textContent = streamedMessage;
+    if (streamedMessage.trim()) {
+      bubble.replaceChildren();
+      renderMarkdown(bubble, streamedMessage);
     } else {
       pending.remove();
     }
@@ -292,6 +382,7 @@ async function sendMessage(content, isRetry = false) {
     window.clearInterval(timerInterval);
     updateTimer();
     sendButton.disabled = false;
+    modelSelect.disabled = false;
     sendButton.textContent = "Gửi";
     document.querySelector("#clear").disabled = false;
     conversationLibrary.refreshSavedConversations();

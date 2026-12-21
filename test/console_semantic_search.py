@@ -6,6 +6,8 @@ from typing import Any
 
 import requests
 
+from api_auth import api_auth_headers
+
 DEFAULT_API_URL = "http://127.0.0.1:8000"
 API_TIMEOUT = (10, 300)
 
@@ -13,7 +15,9 @@ API_TIMEOUT = (10, 300)
 def run_semantic_search(payload: dict[str, Any], api_url: str) -> dict[str, Any]:
     endpoint = f"{api_url.rstrip('/')}/semantic-search"
     try:
-        response = requests.post(endpoint, json=payload, timeout=API_TIMEOUT)
+        response = requests.post(
+            endpoint, json=payload, headers=api_auth_headers(), timeout=API_TIMEOUT
+        )
         response.raise_for_status()
     except requests.HTTPError as exc:
         raise RuntimeError(

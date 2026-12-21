@@ -4,6 +4,8 @@ from typing import Any
 
 import requests
 
+from api_auth import api_auth_headers
+
 API_TIMEOUT = (10, 300)
 
 
@@ -16,6 +18,7 @@ def request_api(
         response = requests.post(
             f"{api_url.rstrip('/')}/{endpoint.lstrip('/')}",
             json=payload,
+            headers=api_auth_headers(),
             timeout=API_TIMEOUT,
         )
         response.raise_for_status()
